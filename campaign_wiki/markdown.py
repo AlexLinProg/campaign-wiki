@@ -14,6 +14,7 @@ _LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])(?:\s+(.*)|$)")
 _TASK = re.compile(r"^\[([ xX])\]\s+")
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)")
 _QUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 
 _INLINE = re.compile(r"""
     \\(?P<esc>[\\`*_{}\[\]()#+\-.!|~>])
@@ -82,6 +83,11 @@ class Renderer:
                 out.append("<hr>")
                 i += 1
                 continue
+            if ("|" in line and i + 1 < len(lines)
+                    and "-" in lines[i + 1] and _TABLE_SEP.match(lines[i + 1])):
+                flush()
+                i = self._table(lines, i, out)
+                continue
             if _QUOTE.match(line):
                 flush()
                 i = self._quote(lines, i, out)
@@ -106,6 +112,35 @@ class Renderer:
         cls = f' class="lang-{attr(lang)}"' if lang else ""
         out.append(f"<pre><code{cls}>{escape(chr(10).join(body))}</code></pre>")
         return i + 1
+
+    def _table(self, lines, i, out):
+        head = split_row(lines[i])
+        aligns = []
+        for cell in split_row(lines[i + 1]):
+            left, right = cell.startswith(":"), cell.endswith(":")
+            aligns.append("center" if left and right else "right" if right else "left" if left else "")
+        i += 2
+        rows = []
+        while i < len(lines) and "|" in lines[i] and lines[i].strip():
+            rows.append(split_row(lines[i]))
+            i += 1
+
+        def cells(row, tag):
+            parts = []
+            for n in range(len(head)):
+                text = row[n] if n < len(row) else ""
+                align = aligns[n] if n < len(aligns) else ""
+                style = f' style="text-align:{align}"' if align else ""
+                parts.append(f"<{tag}{style}>{self.inline(text)}</{tag}>")
+            return "<tr>" + "".join(parts) + "</tr>"
+
+        html_rows = [cells(head, "th")]
+        body = [cells(r, "td") for r in rows]
+        table = "<table>\n<thead>" + html_rows[0] + "</thead>\n"
+        if body:
+            table += "<tbody>\n" + "\n".join(body) + "\n</tbody>\n"
+        out.append(table + "</table>")
+        return i
 
     def _quote(self, lines, i, out):
         body = []
@@ -257,6 +292,34 @@ def safe_url(url):
     if m and m.group(1).lower() not in ("http", "https", "mailto"):
         return "#"
     return url
+
+
+def split_row(line):
+    """Split a table row by |, but not inside `code` or after a backslash."""
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|") and not line.endswith("\\|"):
+        line = line[:-1]
+    cells, buf = [], []
+    in_code = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and i + 1 < len(line) and line[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
+        if ch == "`":
+            in_code = not in_code
+        if ch == "|" and not in_code:
+            cells.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return cells
 
 
 def _indent(text):
