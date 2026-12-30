@@ -10,6 +10,8 @@ from .pages import slugify
 
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 _HR = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
+_LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])(?:\s+(.*)|$)")
+_TASK = re.compile(r"^\[([ xX])\]\s+")
 
 _INLINE = re.compile(r"""
     \\(?P<esc>[\\`*_{}\[\]()#+\-.!|~>])
@@ -69,10 +71,87 @@ class Renderer:
                 out.append("<hr>")
                 i += 1
                 continue
+            if _LIST_ITEM.match(line):
+                flush()
+                i = self._list(lines, i, out)
+                continue
             para.append(line)
             i += 1
         flush()
         return out
+
+    def _list(self, lines, i, out):
+        first = _LIST_ITEM.match(lines[i])
+        base = _indent(first.group(1))
+        ordered = first.group(2)[0].isdigit()
+        items = []  # (lines, content indent)
+        loose = False
+
+        def same_level(m):
+            return bool(m and _indent(m.group(1)) == base
+                        and m.group(2)[0].isdigit() == ordered)
+
+        while i < len(lines):
+            line = lines[i]
+            m = _LIST_ITEM.match(line)
+            if same_level(m):
+                width = base + len(m.group(2)) + 1
+                items.append(([m.group(3) or ""], width))
+                i += 1
+                continue
+            if not line.strip():
+                j = i + 1
+                while j < len(lines) and not lines[j].strip():
+                    j += 1
+                if j >= len(lines):
+                    break
+                if same_level(_LIST_ITEM.match(lines[j])):
+                    loose = True
+                elif _indent(lines[j]) > base:
+                    items[-1][0].extend([""] * (j - i))
+                else:
+                    break
+                i = j
+                continue
+            ind = _indent(line)
+            if ind > base:
+                items[-1][0].append(line.expandtabs(4)[min(ind, items[-1][1]):])
+                i += 1
+                continue
+            if not m and items[-1][0][-1].strip() and not self._starts_block(line):
+                # lazy continuation of the item text
+                items[-1][0].append(line.strip())
+                i += 1
+                continue
+            break
+
+        tag = "ol" if ordered else "ul"
+        start = ""
+        if ordered:
+            num = int(first.group(2)[:-1])
+            if num != 1:
+                start = f' start="{num}"'
+        parts = [f"<{tag}{start}>"]
+        for body, _ in items:
+            task = _TASK.match(body[0])
+            if task:
+                body = [body[0][task.end():]] + body[1:]
+            blocks = self._blocks(body)
+            if not loose and "" not in body:
+                blocks = [_unwrap_p(b) for b in blocks]
+            inner = "\n".join(blocks)
+            if task:
+                checked = " checked" if task.group(1) != " " else ""
+                inner = f'<input type="checkbox" disabled{checked}> ' + inner
+                parts.append(f'<li class="task">{inner}</li>')
+            else:
+                parts.append(f"<li>{inner}</li>")
+        parts.append(f"</{tag}>")
+        out.append("\n".join(parts))
+        return i
+
+    def _starts_block(self, line):
+        return bool(_HEADING.match(line) or _HR.match(line) or _LIST_ITEM.match(line))
 
     def _heading(self, level, text):
         base = slugify(text)
@@ -113,6 +192,17 @@ class Renderer:
         if g["br"] is not None:
             return "<br>\n"
         return escape(m.group(0))
+
+
+def _indent(text):
+    text = text.expandtabs(4)
+    return len(text) - len(text.lstrip(" "))
+
+
+def _unwrap_p(block):
+    if block.startswith("<p>") and block.endswith("</p>"):
+        return block[3:-4]
+    return block
 
 
 def render(text):
