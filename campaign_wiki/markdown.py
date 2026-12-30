@@ -40,7 +40,11 @@ def attr(text):
 
 
 class Renderer:
-    def __init__(self):
+    """text_hook gets plain text pieces (not code, not link labels, not headings)
+    and returns html. The wiki uses it to put auto links in."""
+
+    def __init__(self, text_hook=None):
+        self.text_hook = text_hook or escape
         self.headings = []
         self._ids = set()
 
@@ -238,23 +242,24 @@ class Renderer:
             hid = f"{base}-{n}"
             n += 1
         self._ids.add(hid)
-        self.headings.append({"level": level, "id": hid, "text": text})
-        return f'<h{level} id="{hid}">{self.inline(text)}</h{level}>'
+        self.headings.append({"level": level, "id": hid, "text": re.sub(r"[*_`~]", "", text)})
+        return f'<h{level} id="{hid}">{self.inline(text, links=False)}</h{level}>'
 
     # inline
 
-    def inline(self, text):
+    def inline(self, text, links=True):
+        hook = self.text_hook if links else escape
         out = []
         pos = 0
         for m in _INLINE.finditer(text):
             if m.start() > pos:
-                out.append(escape(text[pos:m.start()]))
-            out.append(self._token(m))
+                out.append(hook(text[pos:m.start()]))
+            out.append(self._token(m, links))
             pos = m.end()
-        out.append(escape(text[pos:]))
+        out.append(hook(text[pos:]))
         return "".join(out)
 
-    def _token(self, m):
+    def _token(self, m, links):
         g = m.groupdict()
         if g["esc"] is not None:
             return escape(g["esc"])
@@ -263,18 +268,19 @@ class Renderer:
         if g["src"] is not None:
             return f'<img src="{attr(safe_url(g["src"]))}" alt="{attr(g["alt"])}">'
         if g["href"] is not None:
-            label = self.inline(g["label"])
+            # no auto links inside a link
+            label = self.inline(g["label"], links=False)
             title = f' title="{attr(g["ltitle"])}"' if g["ltitle"] else ""
             return self._link(g["href"], label, title)
         if g["auto"] is not None or g["url"] is not None:
             url = g["auto"] or g["url"]
             return self._link(url, escape(url))
         if g["strong"] is not None:
-            return "<strong>" + self.inline(g["strong"]) + "</strong>"
+            return "<strong>" + self.inline(g["strong"], links) + "</strong>"
         if g["em"] is not None or g["em2"] is not None:
-            return "<em>" + self.inline(g["em"] or g["em2"]) + "</em>"
+            return "<em>" + self.inline(g["em"] or g["em2"], links) + "</em>"
         if g["del"] is not None:
-            return "<del>" + self.inline(g["del"]) + "</del>"
+            return "<del>" + self.inline(g["del"], links) + "</del>"
         if g["br"] is not None:
             return "<br>\n"
         return escape(m.group(0))
