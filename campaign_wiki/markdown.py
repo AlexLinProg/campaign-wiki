@@ -18,6 +18,10 @@ _QUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
 _INLINE = re.compile(r"""
     \\(?P<esc>[\\`*_{}\[\]()#+\-.!|~>])
   | (?P<tick>`+)(?P<code>.+?)(?P=tick)
+  | !\[(?P<alt>[^\]]*)\]\((?P<src>[^)\s]+)(?:\s+"[^"]*")?\)
+  | \[(?P<label>[^\]]+)\]\((?P<href>[^)\s]+)(?:\s+"(?P<ltitle>[^"]*)")?\)
+  | <(?P<auto>https?://[^\s>]+)>
+  | (?P<url>https?://[^\s<>()]*[^\s<>().,;:!?'"*_])
   | (?P<sm>\*\*|__)(?=\S)(?P<strong>.+?)(?<=\S)(?P=sm)
   | \*(?=\S)(?P<em>.+?)(?<=\S)\*
   | (?<!\w)_(?=\S)(?P<em2>.+?)(?<=\S)_(?!\w)
@@ -221,6 +225,15 @@ class Renderer:
             return escape(g["esc"])
         if g["code"] is not None:
             return "<code>" + escape(g["code"].strip()) + "</code>"
+        if g["src"] is not None:
+            return f'<img src="{attr(safe_url(g["src"]))}" alt="{attr(g["alt"])}">'
+        if g["href"] is not None:
+            label = self.inline(g["label"])
+            title = f' title="{attr(g["ltitle"])}"' if g["ltitle"] else ""
+            return self._link(g["href"], label, title)
+        if g["auto"] is not None or g["url"] is not None:
+            url = g["auto"] or g["url"]
+            return self._link(url, escape(url))
         if g["strong"] is not None:
             return "<strong>" + self.inline(g["strong"]) + "</strong>"
         if g["em"] is not None or g["em2"] is not None:
@@ -230,6 +243,20 @@ class Renderer:
         if g["br"] is not None:
             return "<br>\n"
         return escape(m.group(0))
+
+    def _link(self, href, label, extra=""):
+        href = safe_url(href)
+        if re.match(r"https?://", href):
+            extra += ' target="_blank" rel="noopener"'
+        return f'<a href="{attr(href)}"{extra}>{label}</a>'
+
+
+def safe_url(url):
+    # no javascript: and friends, only normal links and relative paths
+    m = re.match(r"^([a-zA-Z][\w+.-]*):", url)
+    if m and m.group(1).lower() not in ("http", "https", "mailto"):
+        return "#"
+    return url
 
 
 def _indent(text):
