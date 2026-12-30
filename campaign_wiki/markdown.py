@@ -12,6 +12,8 @@ _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 _HR = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
 _LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])(?:\s+(.*)|$)")
 _TASK = re.compile(r"^\[([ xX])\]\s+")
+_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)")
+_QUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
 
 _INLINE = re.compile(r"""
     \\(?P<esc>[\\`*_{}\[\]()#+\-.!|~>])
@@ -60,6 +62,11 @@ class Renderer:
                 flush()
                 i += 1
                 continue
+            m = _FENCE.match(line)
+            if m:
+                flush()
+                i = self._fenced(lines, i, m, out)
+                continue
             m = _HEADING.match(line)
             if m:
                 flush()
@@ -71,6 +78,10 @@ class Renderer:
                 out.append("<hr>")
                 i += 1
                 continue
+            if _QUOTE.match(line):
+                flush()
+                i = self._quote(lines, i, out)
+                continue
             if _LIST_ITEM.match(line):
                 flush()
                 i = self._list(lines, i, out)
@@ -79,6 +90,32 @@ class Renderer:
             i += 1
         flush()
         return out
+
+    def _fenced(self, lines, i, m, out):
+        fence = m.group(1)
+        lang = m.group(2)
+        body = []
+        i += 1
+        while i < len(lines) and not lines[i].strip().startswith(fence):
+            body.append(lines[i])
+            i += 1
+        cls = f' class="lang-{attr(lang)}"' if lang else ""
+        out.append(f"<pre><code{cls}>{escape(chr(10).join(body))}</code></pre>")
+        return i + 1
+
+    def _quote(self, lines, i, out):
+        body = []
+        while i < len(lines):
+            m = _QUOTE.match(lines[i])
+            if m:
+                body.append(m.group(1))
+            elif lines[i].strip() and body and body[-1].strip() and not self._starts_block(lines[i]):
+                body.append(lines[i])
+            else:
+                break
+            i += 1
+        out.append("<blockquote>\n" + "\n".join(self._blocks(body)) + "\n</blockquote>")
+        return i
 
     def _list(self, lines, i, out):
         first = _LIST_ITEM.match(lines[i])
@@ -151,7 +188,8 @@ class Renderer:
         return i
 
     def _starts_block(self, line):
-        return bool(_HEADING.match(line) or _HR.match(line) or _LIST_ITEM.match(line))
+        return bool(_HEADING.match(line) or _HR.match(line) or _LIST_ITEM.match(line)
+                    or _FENCE.match(line) or _QUOTE.match(line))
 
     def _heading(self, level, text):
         base = slugify(text)
