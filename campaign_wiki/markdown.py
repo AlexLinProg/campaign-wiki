@@ -19,6 +19,7 @@ _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 _INLINE = re.compile(r"""
     \\(?P<esc>[\\`*_{}\[\]()#+\-.!|~>])
   | (?P<tick>`+)(?P<code>.+?)(?P=tick)
+  | \[\[(?P<wiki>[^\[\]\n]+?)\]\]
   | !\[(?P<alt>[^\]]*)\]\((?P<src>[^)\s]+)(?:\s+"[^"]*")?\)
   | \[(?P<label>[^\]]+)\]\((?P<href>[^)\s]+)(?:\s+"(?P<ltitle>[^"]*)")?\)
   | <(?P<auto>https?://[^\s>]+)>
@@ -43,8 +44,10 @@ class Renderer:
     """text_hook gets plain text pieces (not code, not link labels, not headings)
     and returns html. The wiki uses it to put auto links in."""
 
-    def __init__(self, text_hook=None):
+    def __init__(self, text_hook=None, wiki_hook=None):
         self.text_hook = text_hook or escape
+        # [[Target|label]] -> wiki_hook(target, label)
+        self.wiki_hook = wiki_hook or (lambda target, label: escape(label or target))
         self.headings = []
         self._ids = set()
 
@@ -265,6 +268,9 @@ class Renderer:
             return escape(g["esc"])
         if g["code"] is not None:
             return "<code>" + escape(g["code"].strip()) + "</code>"
+        if g["wiki"] is not None:
+            target, _, label = g["wiki"].partition("|")
+            return self.wiki_hook(target.strip(), label.strip() or None)
         if g["src"] is not None:
             return f'<img src="{attr(safe_url(g["src"]))}" alt="{attr(g["alt"])}">'
         if g["href"] is not None:
@@ -301,7 +307,7 @@ def safe_url(url):
 
 
 def split_row(line):
-    """Split a table row by |, but not inside `code` or after a backslash."""
+    """Split a table row by |, but not inside `code`, [[links]] or after a backslash."""
     line = line.strip()
     if line.startswith("|"):
         line = line[1:]
@@ -312,6 +318,13 @@ def split_row(line):
     i = 0
     while i < len(line):
         ch = line[i]
+        if ch == "[" and line.startswith("[[", i) and not in_code:
+            # keep [[Page|label]] in one cell
+            end = line.find("]]", i)
+            if end != -1:
+                buf.append(line[i:end + 2])
+                i = end + 2
+                continue
         if ch == "\\" and i + 1 < len(line) and line[i + 1] == "|":
             buf.append("|")
             i += 2
